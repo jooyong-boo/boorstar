@@ -2,3 +2,15 @@
 /dist/
 __pycache__/
 .DS_Store
+
+.env
+.env.*
+/managed/
+/installation.json
+/auth.json
+/credentials.json
+
+/history-sync/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

@@ -23,5 +23,6 @@ cat > dist/Boorstar.app/Contents/Info.plist <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+python3 tools/check-public.py dist/Boorstar.app
 codesign --force --deep --sign - dist/Boorstar.app
 echo "앱 생성: $(pwd)/dist/Boorstar.app"

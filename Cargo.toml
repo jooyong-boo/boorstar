@@ -11,15 +11,24 @@ default = ["desktop"]
 desktop = ["dep:eframe"]
 
 [dependencies]
+age = { version = "0.11", default-features = false, features = ["armor"] }
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 eframe = { version = "0.33.3", optional = true, default-features = false, features = ["default_fonts", "glow", "accesskit", "x11", "wayland"] }
+fs2 = "0.4"
+rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
+sha2 = "0.10"
 tempfile = "3"
+toml_edit = "0.22"
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [[bin]]
 name = "boorstar"
 path = "src/main.rs"
 required-features = ["desktop"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
