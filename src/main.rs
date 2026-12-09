@@ -1,3 +1,5 @@
+mod history_ui;
+mod repository_ui;
 use boorstar::*;
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, RichText};
 use serde_json::{Value, json};
@@ -23,6 +25,7 @@ enum Page {
     Harness,
     Agents,
     Analysis,
+    History,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -32,6 +35,7 @@ impl Page {
             Self::Harness => "하네스 설정",
             Self::Agents => "에이전트",
             Self::Analysis => "분석",
+            Self::History => "기록 동기화",
         }
     }
     fn subtitle(self) -> &'static str {
@@ -41,6 +45,7 @@ impl Page {
             Self::Harness => "전역 기본값과 레포별 설정을 관리하세요.",
             Self::Agents => "작업에 맞는 모델을 선택하고 위임하세요.",
             Self::Analysis => "관측된 결과로 작업 흐름을 돌아보세요.",
+            Self::History => "선택한 프로젝트의 작업 기록을 내 장비 사이에서 공유하세요.",
         }
     }
 }
@@ -62,12 +67,17 @@ struct Monitor {
 }
 
 struct App {
+    history: history_ui::HistoryUi,
+    install_revision: String,
+    install_source: String,
+    install_log: Vec<String>,
+    install_rx: Option<Receiver<Result<Option<PathBuf>, String>>>,
+    install_progress: Option<Receiver<String>>,
     config: AppConfig,
     config_path: PathBuf,
     selected: Option<PathBuf>,
     page: Page,
-    new_repo: String,
-    repo_pending: Option<Receiver<Result<PathBuf, String>>>,
+    repo_picker: repository_ui::RepositoryUi,
     bin: String,
     home: String,
     metrics: String,
@@ -176,16 +186,25 @@ impl App {
         }
         let selected = config.repos.first().cloned();
         let mut app = Self {
+            history: history_ui::HistoryUi::new(app_home.join("history-sync"), cc.egui_ctx.clone()),
             bin: config.harness_bin.display().to_string(),
             home: config.harness_home.display().to_string(),
             metrics: config.metrics.display().to_string(),
             draft_models: config.models.clone(),
             config,
+            install_revision: boorstar::installer::load(&app_home.join("managed"))
+                .unwrap_or_default()
+                .current,
+            install_source: boorstar::installer::load(&app_home.join("managed"))
+                .unwrap_or_default()
+                .source,
+            install_log: Vec::new(),
+            install_rx: None,
+            install_progress: None,
             config_path,
             selected,
             page: Page::Overview,
-            new_repo: String::new(),
-            repo_pending: None,
+            repo_picker: repository_ui::RepositoryUi::default(),
             status: "로컬에서 실행 중".into(),
             config_invalid: error.is_some(),
             error,
@@ -281,20 +300,31 @@ impl App {
         }
     }
     fn poll(&mut self) {
-        if let Some(result) = self.repo_pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.repo_pending = None;
+        if let Some(rx) = &self.install_progress {
+            while let Ok(message) = rx.try_recv() {
+                self.install_log.push(message);
+            }
+        }
+        if let Some(result) = self.install_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.install_rx = None;
             match result {
-                Ok(repo) => {
+                Ok(Some(bin)) => {
                     let mut next = self.config.clone();
-                    if !next.repos.contains(&repo) {
-                        next.repos.push(repo.clone());
-                    }
+                    next.harness_bin = bin.clone();
                     if self.save_app(next) {
-                        self.new_repo.clear();
-                        self.select(repo);
+                        self.install_revision = boorstar::installer::load(
+                            &self.config_path.parent().unwrap().join("managed"),
+                        )
+                        .unwrap_or_default()
+                        .current;
+                        self.bin = bin.display().to_string();
                     }
                 }
-                Err(e) => self.fail(e),
+                Ok(None) => {}
+                Err(error) => {
+                    self.install_log.push(error.clone());
+                    self.fail(error);
+                }
             }
         }
 
@@ -409,6 +439,7 @@ impl App {
                     Page::Harness,
                     Page::Agents,
                     Page::Analysis,
+                    Page::History,
                 ]
                 .into_iter()
                 .enumerate()
@@ -463,6 +494,9 @@ impl App {
             });
     }
     fn header(&mut self, ui: &mut egui::Ui) {
+        let history_view = self.page == Page::History
+            || ((self.page == Page::Overview || self.page == Page::Analysis)
+                && self.history.shared);
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -470,29 +504,35 @@ impl App {
                 ui.label(RichText::new(self.page.subtitle()).color(MUTED));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if history_view {
+                    self.history.header(ui, &self.config);
+                    return;
+                }
                 if ui.button("새로고침").clicked() {
                     self.load_dispatch();
                     self.refresh();
                 }
-                if self.job.is_some() || self.monitor.is_some() || self.repo_pending.is_some() {
+                if self.job.is_some() || self.monitor.is_some() || self.repo_picker.busy() {
                     ui.spinner();
                 }
                 ui.checkbox(&mut self.auto_refresh, "5초 갱신");
             });
         });
         ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(
-                    self.selected
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "레포를 연결하면 시작할 수 있습니다".into()),
-                )
-                .size(12.0)
-                .color(MUTED),
-            );
-        });
+        if !history_view {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(
+                        self.selected
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "레포를 연결하면 시작할 수 있습니다".into()),
+                    )
+                    .size(12.0)
+                    .color(MUTED),
+                );
+            });
+        }
         ui.add_space(10.0);
         ui.separator();
         ui.add_space(14.0);
@@ -512,6 +552,9 @@ impl App {
         }
     }
     fn overview(&mut self, ui: &mut egui::Ui) {
+        if self.history.dashboard(ui, false) {
+            return;
+        }
         if self.selected.is_some()
             && ui
                 .add_enabled(self.job.is_none(), egui::Button::new("완료 조건·단계 조회"))
@@ -639,35 +682,72 @@ impl App {
                 }
             });
     }
+    fn installation_job(&mut self, action: u8) {
+        let base = self.config_path.parent().unwrap().join("managed");
+        let source = self.install_source.trim().to_owned();
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let (tx, rx) = mpsc::channel();
+        let (progress, progress_rx) = mpsc::channel();
+        self.install_rx = Some(rx);
+        self.install_progress = Some(progress_rx);
+        self.install_log.clear();
+        thread::spawn(move || {
+            let notify = |message| {
+                let _ = progress.send(message);
+            };
+            let result = match action {
+                0 => {
+                    notify(boorstar::installer::inspect());
+                    Ok(None)
+                }
+                1 => boorstar::installer::install(&base, &source, &notify).map(Some),
+                2 => boorstar::installer::connect(&base, &home, &notify).map(|()| None),
+                _ => boorstar::installer::rollback(&base).map(Some),
+            };
+            let _ = tx.send(result.map_err(|e| e.to_string()));
+        });
+    }
     fn repositories(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            ui.heading("레포 추가");
-            ui.label("Git 레포의 로컬 폴더 경로를 입력하세요. 원격 저장소 복제는 하지 않습니다.");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_repo)
-                        .hint_text("/Users/…/my-project")
-                        .desired_width(430.0),
-                );
-                if ui
-                    .add_enabled(self.repo_pending.is_none(), egui::Button::new("연결"))
-                    .clicked()
-                {
-                    let path = PathBuf::from(self.new_repo.trim());
-                    let (tx, rx) = mpsc::channel();
-                    self.repo_pending = Some(rx);
-                    thread::spawn(move || {
-                        let mut config = AppConfig::default();
-                        let result = config
-                            .add_repo(&path)
-                            .map(|()| config.repos.remove(0))
-                            .map_err(|e| e.to_string());
-                        let _ = tx.send(result);
-                    });
-                }
+            ui.add_enabled_ui(!self.config_invalid, |ui| {
+                self.repo_picker.show(ui, &self.config)
             });
         });
         ui.add_space(18.0);
+        card(ui, |ui| {
+            ui.heading("비공개 하네스 설치");
+            if !self.install_revision.is_empty() {
+                ui.small(format!("설치 커밋: {}", self.install_revision));
+            }
+            ui.label("소스와 개인 설정은 이 장비에만 저장됩니다. GitHub CLI 인증을 사용합니다.");
+            field(ui, "비공개 레포 (owner/repo)", &mut self.install_source);
+            ui.add_enabled_ui(self.install_rx.is_none() && !self.config_invalid, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (action, label) in [
+                        (0, "환경 점검"),
+                        (1, "설치 / 업데이트"),
+                        (2, "작업 환경 연결"),
+                        (3, "이전 엔진으로 복귀"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            self.installation_job(action);
+                        }
+                    }
+                });
+            });
+            if self.install_rx.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("설치 작업 진행 중");
+                });
+            }
+            for message in &self.install_log {
+                ui.label(message);
+            }
+            ui.small("로그인이 필요하면 터미널에서 gh auth login을 실행하세요. 기존 설정 충돌은 덮어쓰지 않습니다.");
+        });
+        ui.add_space(18.0);
+
         if let Some(repo) = self.selected.clone() {
             ui.horizontal(|ui| {
                 ui.heading(repo.file_name().unwrap_or_default().to_string_lossy());
@@ -685,6 +765,7 @@ impl App {
                     let mut next = self.config.clone();
                     next.remove_repo(&repo);
                     if self.save_app(next) {
+                        self.repo_picker.invalidate();
                         self.selected = self.config.repos.first().cloned();
                         self.state = None;
                         self.model_usage = None;
@@ -895,6 +976,9 @@ impl App {
         }
     }
     fn analysis(&mut self, ui: &mut egui::Ui) {
+        if self.history.dashboard(ui, true) {
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label("시작일");
             ui.add(
@@ -1042,13 +1126,33 @@ fn model_card(ui: &mut egui::Ui, name: &str, model: &mut Model) {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if !self.config_invalid && self.repo_picker.drop_paths(ctx) {
+            self.page = Page::Repositories;
+        }
+        if let Some(batch) = self.repo_picker.poll(ctx) {
+            let mut next = self.config.clone();
+            let added = batch.apply(&mut next);
+            if added == 0 || self.save_app(next) {
+                self.repo_picker.report(&batch, added);
+                if let Some(root) = batch.roots.first() {
+                    self.select(root.clone());
+                }
+            }
+        }
         self.poll();
+        if !self.config_invalid {
+            self.history.poll(&self.config);
+        }
         self.sidebar(ctx);
         egui::TopBottomPanel::bottom("status")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(8))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.small(&self.status);
+                    if let Some(label) = self.history.activity() {
+                        ui.spinner();
+                        ui.small(label);
+                    }
                     if self.job.is_some() {
                         ui.spinner();
                         ui.small("명령 실행 중");
@@ -1067,10 +1171,11 @@ impl eframe::App for App {
                         Page::Harness => self.harness(ui),
                         Page::Agents => self.agents(ui),
                         Page::Analysis => self.analysis(ui),
+                        Page::History => self.history.settings(ui, &self.config),
                     });
             });
         ctx.request_repaint_after(Duration::from_millis(
-            if self.job.is_some() || self.monitor.is_some() || self.repo_pending.is_some() {
+            if self.job.is_some() || self.monitor.is_some() || self.repo_picker.busy() {
                 100
             } else {
                 1000

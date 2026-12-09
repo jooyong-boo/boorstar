@@ -4,3 +4,8 @@ pub mod metrics;
 pub use config::*;
 pub use harness::*;
 pub use metrics::*;
+
+pub mod installer;
+
+pub mod repositories;
+pub mod sync;

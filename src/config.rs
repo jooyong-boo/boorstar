@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub repos: Vec<PathBuf>,
@@ -93,14 +93,7 @@ impl AppConfig {
         Self::load(path)
     }
     pub fn add_repo(&mut self, path: &Path) -> Result<()> {
-        let mut command = Command::new("git");
-        command
-            .arg("-C")
-            .arg(path)
-            .args(["rev-parse", "--show-toplevel"]);
-        let (code, output) = crate::harness::run(command, None, 10)?;
-        ensure!(code == 0, "Git 레포 폴더를 선택하세요");
-        let root = PathBuf::from(output.trim_end_matches(['\r', '\n'])).canonicalize()?;
+        let root = git_root(path)?;
         if !self.repos.contains(&root) {
             self.repos.push(root);
         }
@@ -236,4 +229,21 @@ pub fn save_dispatch(
         patch["disabled"] = disabled.into();
     }
     patch_json(&path, patch)
+}
+
+pub(crate) fn git_root(path: &Path) -> Result<PathBuf> {
+    ensure!(path.is_dir(), "Git 작업 폴더를 선택하세요");
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--show-toplevel"]);
+    command
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR");
+    let (code, output) = crate::harness::run(command, None, 10)?;
+    ensure!(code == 0, "Git 레포 폴더를 선택하세요");
+    let root = PathBuf::from(output.trim_end_matches(['\r', '\n'])).canonicalize()?;
+    Ok(root)
 }

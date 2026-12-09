@@ -10,6 +10,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Finder에서 시작한 앱에도 두 Homebrew 기본 설치 위치를 추가한다.
+pub(crate) fn cli_path(c: &mut Command) {
+    #[cfg(target_os = "macos")]
+    {
+        let mut entries: Vec<_> =
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+        entries.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
+        if let Ok(path) = std::env::join_paths(entries) {
+            c.env("PATH", path);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = c;
+}
+
 pub fn python(config: &AppConfig) -> Command {
     let mut command = Command::new("python3");
     command
