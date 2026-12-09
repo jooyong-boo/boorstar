@@ -1,4 +1,5 @@
 mod history_ui;
+mod memory_ui;
 mod repository_ui;
 use boorstar::*;
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, RichText};
@@ -26,6 +27,7 @@ enum Page {
     Agents,
     Analysis,
     History,
+    Memory,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -36,6 +38,7 @@ impl Page {
             Self::Agents => "에이전트",
             Self::Analysis => "분석",
             Self::History => "기록 동기화",
+            Self::Memory => "메모리 동기화",
         }
     }
     fn subtitle(self) -> &'static str {
@@ -46,6 +49,7 @@ impl Page {
             Self::Agents => "작업에 맞는 모델을 선택하고 위임하세요.",
             Self::Analysis => "관측된 결과로 작업 흐름을 돌아보세요.",
             Self::History => "선택한 프로젝트의 작업 기록을 내 장비 사이에서 공유하세요.",
+            Self::Memory => "Claude 메모리를 내 장비 사이에서 같은 저장소로 맞춥니다.",
         }
     }
 }
@@ -68,6 +72,7 @@ struct Monitor {
 
 struct App {
     history: history_ui::HistoryUi,
+    memory: memory_ui::MemoryUi,
     install_revision: String,
     install_source: String,
     install_log: Vec<String>,
@@ -187,6 +192,7 @@ impl App {
         let selected = config.repos.first().cloned();
         let mut app = Self {
             history: history_ui::HistoryUi::new(app_home.join("history-sync"), cc.egui_ctx.clone()),
+            memory: memory_ui::MemoryUi::new(cc.egui_ctx.clone()),
             bin: config.harness_bin.display().to_string(),
             home: config.harness_home.display().to_string(),
             metrics: config.metrics.display().to_string(),
@@ -440,6 +446,7 @@ impl App {
                     Page::Agents,
                     Page::Analysis,
                     Page::History,
+                    Page::Memory,
                 ]
                 .into_iter()
                 .enumerate()
@@ -1172,6 +1179,7 @@ impl eframe::App for App {
                         Page::Agents => self.agents(ui),
                         Page::Analysis => self.analysis(ui),
                         Page::History => self.history.settings(ui, &self.config),
+                        Page::Memory => self.memory.show(ui, &self.config.harness_bin),
                     });
             });
         ctx.request_repaint_after(Duration::from_millis(

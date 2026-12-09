@@ -1,4 +1,4 @@
-.PHONY: run verify-quick package
+.PHONY: run verify-quick package install
 run:
 	cargo run --locked
 
@@ -11,6 +11,15 @@ verify-quick:
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_install.py
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_device_history.py
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_repo_connection.py
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_memory_status.py MemoryStatus
 
 package:
 	sh tools/package-macos.sh
+
+# 앱 목록(Launchpad·Spotlight)에 보이도록 /Applications 에 설치한다. 기존 앱은 교체한다.
+INSTALL_DIR ?= /Applications
+install: package
+	rm -rf "$(INSTALL_DIR)/Boorstar.app"
+	ditto dist/Boorstar.app "$(INSTALL_DIR)/Boorstar.app"
+	python3 tools/check-public.py "$(INSTALL_DIR)/Boorstar.app"
+	@echo "설치: $(INSTALL_DIR)/Boorstar.app"
